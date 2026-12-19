@@ -1,0 +1,5 @@
+__pycache__/
+*.py[cod]
+/.stage1-deps/
+/.stage2-deps/
+/作业二_学生发放包-1/
