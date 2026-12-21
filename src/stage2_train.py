@@ -6,10 +6,10 @@ import json
 from pathlib import Path
 from time import perf_counter
 
-from stage1_eval import MODEL, ROOT, parse_calls, render_chatml
+from config import MODEL, RESULTS_DIR, TRAIN_DIR
+from stage1_eval import parse_calls, render_chatml
 
 
-TRAIN_DIR = ROOT / "作业二_学生发放包-1" / "train"
 END = "<|im_end|>"
 IGNORE = -100
 
@@ -118,7 +118,7 @@ def main():
     use_cuda = torch.cuda.is_available()
     use_bf16 = use_cuda and torch.cuda.is_bf16_supported(including_emulation=False)
     training_args = TrainingArguments(
-        output_dir=str(args.output or ROOT / "results" / datetime.now().strftime("stage2-%Y%m%d-%H%M%S-%f")),
+        output_dir=str(args.output or RESULTS_DIR / datetime.now().strftime("stage2-%Y%m%d-%H%M%S-%f")),
         num_train_epochs=args.epochs,
         learning_rate=args.learning_rate,
         per_device_train_batch_size=args.batch_size,

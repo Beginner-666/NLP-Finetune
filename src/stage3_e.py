@@ -7,9 +7,10 @@ import json
 import random
 import tempfile
 
-from stage3_data import ROOT, compact, make_row, unpack, valid_calls
+from config import STAGE3_DATA
+from stage3_data import compact, make_row, unpack, valid_calls
 
-DATA = ROOT / "stage3_data"
+DATA = STAGE3_DATA
 # Object, ID field, independent attributes retrievable for that object.
 CATALOG = {
     "shipment": ("tracking_code", "delivery date|shipping cost|carrier name|package weight"),

@@ -8,7 +8,7 @@ import random
 import re
 import tempfile
 
-from stage2_train import TRAIN_DIR, ROOT
+from config import STAGE3_DATA, TRAIN_DIR
 
 
 # Each row pairs distinct operations on related inputs. The paired operation
@@ -305,7 +305,7 @@ def build(output, seed):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=ROOT / "stage3_data")
+    parser.add_argument("--output", type=Path, default=STAGE3_DATA)
     parser.add_argument("--seed", type=int, default=42)
     args = parser.parse_args()
     if args.output.exists():

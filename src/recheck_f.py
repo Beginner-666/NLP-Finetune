@@ -1,5 +1,6 @@
 """Evaluate retained F adapters on the unmodified course validation split."""
-from stage2_train import TRAIN_DIR, MODEL, ROOT, read_examples, save_json
+from config import MODEL, RECHECK_F_RUN, ROOT, TRAIN_DIR
+from stage2_train import read_examples, save_json
 from stage1_eval import parse_calls, score, render_chatml
 import json, torch
 from transformers import AutoTokenizer, AutoModelForCausalLM, DataCollatorForSeq2Seq, TrainingArguments, Trainer
@@ -7,7 +8,7 @@ from peft import PeftModel
 from collections import Counter
 from datetime import datetime
 path=TRAIN_DIR/'validation.jsonl'
-run=ROOT/'results/stage3-F-20261218-223641'
+run=RECHECK_F_RUN
 out=run/datetime.now().strftime('course-validation-%Y%m%d-%H%M%S')
 out.mkdir()
 tok=AutoTokenizer.from_pretrained(MODEL,local_files_only=True)
@@ -49,10 +50,14 @@ save_json(out/'summary.json',summary)
 print(out,summary,flush=True)
 for s in summary['metrics']:
     assert sorted(json.loads(l)['line'] for l in (out/f'{s}.jsonl').open())==list(range(1,201))
+try:
+    out_ref = out.relative_to(ROOT)
+except ValueError:
+    out_ref = out
 doc=ROOT/'实验交接.md'
 with doc.open('a') as f:
     print('\n## 7. F 组补测课程原始验证集\n',file=f)
     print(f"使用原始 200 条 validation.jsonl，含 {summary['empty_targets']} 条空调用标签。只复测留存权重，未重训。生成按原始标签严格匹配，不能与 500 题诊断集的准确率直接比较。\n",file=f)
     for s,m in sorted(summary['metrics'].items()):
         print(f"- 第 {int(s)//1625} 轮（{s} 步）验证损失 {m['eval_loss']:.6f}，生成正确 {m['correct']}/200（{m['accuracy']:.1%}）。",file=f)
-    print(f"\n留存权重中第 {best} 步验证损失最低。第 1 轮权重已清理，原 F 组仍按自建集选点记录。[补测结果]({out.relative_to(ROOT)}/summary.json) · [复测代码](src/recheck_f.py)",file=f)
+    print(f"\n留存权重中第 {best} 步验证损失最低。第 1 轮权重已清理，原 F 组仍按自建集选点记录。[补测结果]({out_ref}/summary.json) · [复测代码](src/recheck_f.py)",file=f)

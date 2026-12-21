@@ -7,10 +7,9 @@ from datetime import datetime
 import json
 from pathlib import Path
 
+from config import BENCHMARK, MODEL, RESULTS_DIR
 
-ROOT = Path(__file__).resolve().parent.parent
-BENCHMARK = ROOT / "作业二_学生发放包-1" / "benchmark"
-MODEL = Path("/inspire/hdd/global_public/public_models/Qwen/Qwen2.5-0.5B")
+
 CATEGORIES = ("simple", "multiple", "parallel", "parallel_multiple", "irrelevance")
 OUTCOMES = ("correct", "format", "no_call", "call_count", "tool", "arguments")
 
@@ -211,7 +210,7 @@ def main():
 
         model = PeftModel.from_pretrained(model, args.adapter, local_files_only=True).eval()
     prefix = "stage2-dev" if args.adapter else "stage1"
-    output = args.output or ROOT / "results" / datetime.now().strftime(f"{prefix}-%Y%m%d-%H%M%S-%f")
+    output = args.output or RESULTS_DIR / datetime.now().strftime(f"{prefix}-%Y%m%d-%H%M%S-%f")
     output.mkdir(parents=True, exist_ok=False)
     config = {
         "model": str(args.model.resolve()),

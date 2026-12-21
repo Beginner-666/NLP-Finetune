@@ -7,10 +7,11 @@ import re
 import tempfile
 from pathlib import Path
 
-from stage3_data import (ROOT, TRAIN_DIR, PAIRS, category, compact, convert_tool,
-                         emit, make_row, unpack, valid_calls)
+from config import STAGE3_DATA, TRAIN_DIR
+from stage3_data import (PAIRS, category, compact, convert_tool, emit, make_row,
+                         unpack, valid_calls)
 
-DATA = ROOT / "stage3_data"
+DATA = STAGE3_DATA
 
 
 def key(query):
