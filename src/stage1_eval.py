@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 BENCHMARK = ROOT / "作业二_学生发放包-1" / "benchmark"
 MODEL = Path("/inspire/hdd/global_public/public_models/Qwen/Qwen2.5-0.5B")
 CATEGORIES = ("simple", "multiple", "parallel", "parallel_multiple", "irrelevance")
