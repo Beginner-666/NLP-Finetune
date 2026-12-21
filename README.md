@@ -128,6 +128,14 @@ bash scripts/run_stage3.sh B C D E F
 
 `src/recheck_f.py` 用于交接文档第 7 节记录的留存 F 权重补测，从 `config.yaml` 读取 `paths.model` 与 `paths.recheck_f_run`（默认 `results/stage3-F-20261218-223641`），并固定检查点步数；如用于新的 F 训练结果，需要更新 `recheck_f_run` 并调整检查点步数。
 
+### 4. 可选：C/D 自建验证集消融
+
+`scripts/run_ablation.sh` 从零重训 C、D，统一使用 `stage3_data/F_validation.jsonl`（500 条）和 `--generation-validation` 按生成调用准确率选点，并保留全部 3 个 epoch 的检查点，输出到 `paths.results` 下的 `ablation-<版本>-selfval-<时间戳>/`，训练后自动评测并写入 `dev/`：
+
+```bash
+bash scripts/run_ablation.sh C D
+```
+
 ## 当前 F 组结果
 
 F 组使用课程原始验证集重训后，按验证损失选中第 3 轮，在 500 道诊断题上答对 353 题（70.6%）。[评测结果](results/stage3-F-course-20261219-091556-856976-resume/dev/summary.json) · [LoRA 权重](results/stage3-F-course-20261219-091556-856976-resume/adapter/)

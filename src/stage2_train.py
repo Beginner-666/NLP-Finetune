@@ -86,10 +86,11 @@ def main():
     parser.add_argument("--train-limit", type=int)
     parser.add_argument("--validation-limit", type=int)
     parser.add_argument("--generation-validation", action="store_true")
+    parser.add_argument("--save-total-limit", type=int, default=2)
     parser.add_argument("--inspect-only", action="store_true")
     args = parser.parse_args()
     for key in ("epochs", "batch_size", "gradient_accumulation", "max_length", "train_limit",
-                "validation_limit", "learning_rate"):
+                "validation_limit", "learning_rate", "save_total_limit"):
         value = getattr(args, key)
         if value is not None and value <= 0:
             parser.error(f"--{key.replace('_', '-')} must be positive")
@@ -133,7 +134,7 @@ def main():
         load_best_model_at_end=True,
         metric_for_best_model="eval_call_accuracy" if args.generation_validation else "eval_loss",
         prediction_loss_only=True,
-        save_total_limit=2,
+        save_total_limit=args.save_total_limit,
         logging_steps=10,
         logging_first_step=True,
         report_to="none",
