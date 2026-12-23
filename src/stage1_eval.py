@@ -33,8 +33,57 @@ def render_chatml(system, user):
     )
 
 
-def render_prompt(question, system, user_format):
-    tools = json.dumps(question["function"], ensure_ascii=False, separators=(",", ":"))
+def flat_properties(parameters):
+    return parameters["properties"] if "properties" in parameters else parameters
+
+
+def a_type(spec):
+    kind = spec.get("type")
+    if kind == "array":
+        items = spec.get("items")
+        return f"List[{a_type(items)}]" if isinstance(items, dict) else "list"
+    if kind == "tuple":
+        items = spec.get("items") or {}
+        inner = a_type(items) if items else "float"
+        return f"Tuple[{inner}, {inner}]"
+    return {"string": "str", "integer": "int", "boolean": "bool", "dict": "Dict"}.get(kind, kind)
+
+
+def tools_for_scheme(tools, scheme):
+    if scheme == "original":
+        return tools
+    if scheme == "b":
+        from stage3_data import convert_tool
+
+        converted = []
+        for tool in tools:
+            properties = flat_properties(tool.get("parameters", {}))
+            flat = {**tool, "parameters": {key: dict(spec) for key, spec in properties.items()}}
+            converted.append(convert_tool(flat))
+        return converted
+    flattened = []
+    for tool in tools:
+        parameters = tool.get("parameters", {})
+        properties = flat_properties(parameters)
+        required = set(parameters.get("required", []))
+        flat_parameters = {}
+        for key, raw_spec in properties.items():
+            spec = dict(raw_spec)
+            type_name = a_type(spec)
+            spec.pop("items", None)
+            if key not in required and "default" not in spec:
+                type_name += ", optional"
+            spec["type"] = type_name
+            flat_parameters[key] = spec
+        flattened.append({**{k: v for k, v in tool.items() if k != "parameters"}, "parameters": flat_parameters})
+    return flattened
+
+
+def render_prompt(question, system, user_format, tool_scheme="original"):
+    tools = json.dumps(
+        tools_for_scheme(question["function"], tool_scheme),
+        ensure_ascii=False, separators=(",", ":"),
+    )
     query = question["question"][0][0]["content"]
     user = user_format.replace("<原始工具定义数组的紧凑JSON序列化>", tools, 1)
     user = user.replace("<原始query，不改写>", query, 1)
@@ -163,6 +212,8 @@ def main():
     parser.add_argument("--model", type=Path, default=MODEL)
     parser.add_argument("--adapter", type=Path, help="Evaluate a saved LoRA adapter.")
     parser.add_argument("--benchmark", type=Path, default=BENCHMARK)
+    parser.add_argument("--tool-scheme", choices=("original", "a", "b"), default="original",
+                        help="Tool-definition format shown to the model: original benchmark, A flat, or B nested.")
     parser.add_argument("--output", type=Path)
     parser.add_argument("--device", default="auto")
     parser.add_argument("--max-new-tokens", type=int, default=256)
@@ -224,6 +275,7 @@ def main():
         "torch": torch.__version__,
         "transformers": transformers.__version__,
         "prompt_template": "ChatML completion with the supplied system and user text",
+        "tool_scheme": args.tool_scheme,
         "batch_size": args.batch_size,
         "max_new_tokens": args.max_new_tokens,
         "do_sample": False,
@@ -235,7 +287,7 @@ def main():
     with torch.inference_mode(), (output / "predictions.jsonl").open("w", encoding="utf-8") as predictions:
         for start in range(0, len(ids), args.batch_size):
             batch = ids[start:start + args.batch_size]
-            prompts = [render_prompt(questions[qid], system, user_format) for qid in batch]
+            prompts = [render_prompt(questions[qid], system, user_format, args.tool_scheme) for qid in batch]
             inputs = tokenizer(prompts, padding=True, add_special_tokens=False, return_tensors="pt").to(device)
             generated = model.generate(
                 **inputs, max_new_tokens=args.max_new_tokens, do_sample=False,

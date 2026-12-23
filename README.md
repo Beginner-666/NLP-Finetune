@@ -136,6 +136,14 @@ bash scripts/run_stage3.sh B C D E F
 bash scripts/run_ablation.sh C D
 ```
 
+### 5. 可选：工具 scheme 零样本消融
+
+`scripts/run_scheme_ablation.sh` 不训练，直接用 Base 模型评测 B 组工具 scheme（`type/properties/required` 结构）。默认只跑 `b`，输出到 `paths.results` 下的 `ablation-scheme-b-<时间戳>/`；也可额外传 `original`（诊断集原始格式）或 `a`（A 组扁平参数结构）做对照，或直接给 `src/stage1_eval.py` 传 `--tool-scheme {original,a,b}`：
+
+```bash
+bash scripts/run_scheme_ablation.sh b original a
+```
+
 ## 当前 F 组结果
 
 F 组使用课程原始验证集重训后，按验证损失选中第 3 轮，在 500 道诊断题上答对 353 题（70.6%）。[评测结果](results/stage3-F-course-20261219-091556-856976-resume/dev/summary.json) · [LoRA 权重](results/stage3-F-course-20261219-091556-856976-resume/adapter/)
