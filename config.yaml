@@ -2,12 +2,10 @@
 # 相对路径以仓库根目录为基准，也可填写绝对路径。
 paths:
   # Qwen2.5-0.5B Base 权重目录（需包含 config.json 与分词器）
-  model: /inspire/hdd/global_public/public_models/Qwen/Qwen2.5-0.5B
+  model: model/Qwen2.5-0.5B
   # 课程发放包与其解压目录
   course_zip: 作业二_学生发放包-1.zip
   course_data: raw_data
   # 阶段三生成数据与训练/评测结果目录
-  stage3_data: stage3_data
+  stage3_data: stage3_data/v2
   results: results
-  # F 组历史补测脚本读取的运行目录
-  recheck_f_run: results/stage3-F-20261218-223641

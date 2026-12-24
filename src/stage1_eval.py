@@ -1,4 +1,4 @@
-"""Evaluate local Qwen Base or a LoRA adapter on the course diagnostic data."""
+"""Evaluate local Qwen Base or a LoRA adapter on the course dev or test split."""
 
 import argparse
 from collections import Counter
@@ -12,6 +12,15 @@ from config import BENCHMARK, MODEL, RESULTS_DIR
 
 CATEGORIES = ("simple", "multiple", "parallel", "parallel_multiple", "irrelevance")
 OUTCOMES = ("correct", "format", "no_call", "call_count", "tool", "arguments")
+
+
+def training_eos(config):
+    token = config.eos_token_id
+    if isinstance(token, list) and token:
+        token = token[0]
+    if not isinstance(token, int) or not 0 <= token < config.vocab_size:
+        raise ValueError("Missing or invalid base model EOS")
+    return token
 
 
 def load_jsonl(path):
@@ -55,11 +64,13 @@ def tools_for_scheme(tools, scheme):
     if scheme == "b":
         from stage3_data import convert_tool
 
-        converted = []
-        for tool in tools:
-            properties = flat_properties(tool.get("parameters", {}))
-            flat = {**tool, "parameters": {key: dict(spec) for key, spec in properties.items()}}
-            converted.append(convert_tool(flat))
+        # This ablation deliberately re-encodes the flat view with training rules.
+        # The original definitions remain untouched for scoring.
+        converted = [convert_tool(tool) for tool in tools_for_scheme(tools, "a")]
+        for original, result in zip(tools, converted):
+            params = original["parameters"]
+            if "properties" in params and isinstance(params.get("required"), list):
+                result["parameters"]["required"] = list(params["required"])
         return converted
     flattened = []
     for tool in tools:
@@ -106,19 +117,70 @@ def unique_keys(pairs):
 DECODER = json.JSONDecoder(parse_constant=reject_constant, object_pairs_hook=unique_keys)
 
 
-def parse_calls(raw):
+def parse_prefix(raw):
+    text = raw.lstrip(" \t\r\n")
     try:
-        calls, _ = DECODER.raw_decode(raw.lstrip(" \t\r\n"))
+        calls, end = DECODER.raw_decode(text)
     except ValueError:
-        return None
+        return None, None
     if isinstance(calls, list) and all(
         isinstance(call, dict)
         and isinstance(call.get("name"), str)
         and isinstance(call.get("arguments"), dict)
         for call in calls
     ):
-        return calls
-    return None
+        return calls, text[end:]
+    return None, None
+
+
+def parse_calls(raw):
+    return parse_prefix(raw)[0]
+
+
+def stop_ids(config, tokenizer):
+    native = config.eos_token_id
+    ids = set(native if isinstance(native, list) else [native])
+    ids.update((tokenizer.eos_token_id, tokenizer.get_added_vocab().get("<|im_end|>")))
+    return sorted(ids - {None})
+
+
+class ArrayStop:
+    """Track each sequence independently, before generate pads completed rows."""
+    def __init__(self, tokenizer, prompt_width):
+        self.tokenizer = tokenizer
+        self.prompt_width = prompt_width
+        self.lengths = {}
+
+    def __call__(self, input_ids, scores, **kwargs):
+        import torch
+        ids = input_ids[:, self.prompt_width:]
+        for i, row in enumerate(ids.tolist()):
+            if i in self.lengths:
+                continue
+            raw = self.tokenizer.decode(row, clean_up_tokenization_spaces=False)
+            if parse_calls(raw) is not None:
+                self.lengths[i] = len(row)
+        return torch.tensor([i in self.lengths for i in range(len(ids))], device=ids.device)
+
+
+def decode_output(tokenizer, ids, eos, array_length=None):
+    if array_length is not None:
+        ids = ids[:array_length]
+    end = next((i for i, token in enumerate(ids) if token in eos), len(ids))
+    stop_id = ids[end] if end < len(ids) else None
+    reason = "eos" if stop_id is not None else ("array" if array_length else "max_new_tokens")
+    raw = tokenizer.decode(ids[:end], clean_up_tokenization_spaces=False)
+    calls, tail = parse_prefix(raw)
+    return dict(raw_output=raw, prediction=calls, generated_tokens=end + int(stop_id is not None),
+                stop_reason=reason, stop_token_id=stop_id,
+                has_trailing_text=None if tail is None else bool(tail.strip()))
+
+
+def inference_dtype(device):
+    import torch
+    if torch.device(device).type != "cuda":
+        return torch.float32
+    return torch.bfloat16 if torch.cuda.is_bf16_supported(including_emulation=False) else torch.float16
 
 
 def same_json(actual, expected):
@@ -218,9 +280,14 @@ def main():
     parser.add_argument("--device", default="auto")
     parser.add_argument("--max-new-tokens", type=int, default=256)
     parser.add_argument("--batch-size", type=int, default=8)
+    parser.add_argument("--split", choices=("dev", "test"), default="dev")
+    parser.add_argument("--stop-at-array", action="store_true",
+                        help="Stop on a complete call array. Default measures natural termination.")
     parser.add_argument("--quick100", action="store_true")
     parser.add_argument("--limit", type=int, help="Only process the first N selected questions.")
     args = parser.parse_args()
+    if args.quick100 and args.split != "dev":
+        parser.error("--quick100 only applies to dev")
     if min(args.batch_size, args.max_new_tokens, args.limit or 1) < 1 or args.limit == 0:
         parser.error("batch size, token budget and limit must be positive")
 
@@ -228,15 +295,17 @@ def main():
     import transformers
     from transformers import AutoModelForCausalLM, AutoTokenizer
 
-    questions = load_jsonl(args.benchmark / "dev_questions.jsonl")
-    answers = load_jsonl(args.benchmark / "dev_answers.jsonl")
+    questions = load_jsonl(args.benchmark / f"{args.split}_questions.jsonl")
+    answers = load_jsonl(args.benchmark / f"{args.split}_answers.jsonl")
     if questions.keys() != answers.keys():
-        raise ValueError("Diagnostic question and answer IDs differ")
+        raise ValueError("Benchmark question and answer IDs differ")
     ids = list(questions)
     if args.quick100:
         with (args.benchmark / "quick100_ids.csv").open(encoding="utf-8-sig") as source:
             ids = [row["id"] for row in csv.DictReader(source)]
     ids = ids[:args.limit]
+    if not ids or len(ids) != len(set(ids)):
+        raise ValueError("Empty selection or duplicate question IDs")
     references = {qid: reference_calls(questions[qid], answers[qid]) for qid in ids}
     system = (args.benchmark / "system_prompt.txt").read_text(encoding="utf-8").rstrip("\n")
     user_format = (args.benchmark / "user_message_format.txt").read_text(encoding="utf-8").rstrip("\n")
@@ -244,30 +313,26 @@ def main():
     device = args.device
     if device == "auto":
         device = "cuda:0" if torch.cuda.is_available() else "cpu"
-    dtype = torch.float16 if torch.device(device).type == "cuda" else torch.float32
+    dtype = inference_dtype(device)
     tokenizer = AutoTokenizer.from_pretrained(args.model, local_files_only=True, padding_side="left")
     model = AutoModelForCausalLM.from_pretrained(
         args.model, local_files_only=True, dtype=dtype
     ).to(device).eval()
 
-    model_eos = model.generation_config.eos_token_id
-    eos_ids = set(model_eos if isinstance(model_eos, list) else [model_eos])
-    eos_ids.add(tokenizer.eos_token_id)
-    eos_ids.add(tokenizer.get_added_vocab().get("<|im_end|>"))
-    eos_ids.discard(None)
-    eos = sorted(eos_ids)
+    eos = stop_ids(model.config, tokenizer)
     if args.adapter:
         from peft import PeftModel
 
         model = PeftModel.from_pretrained(model, args.adapter, local_files_only=True).eval()
-    prefix = "stage2-dev" if args.adapter else "stage1"
+    prefix = ("stage2" if args.adapter else "stage1") + "-" + args.split
     output = args.output or RESULTS_DIR / datetime.now().strftime(f"{prefix}-%Y%m%d-%H%M%S-%f")
     output.mkdir(parents=True, exist_ok=False)
     config = {
         "model": str(args.model.resolve()),
         "adapter": str(args.adapter.resolve()) if args.adapter else None,
         "benchmark": str(args.benchmark.resolve()),
-        "selection": "quick100" if args.quick100 else "dev",
+        "selection": "quick100" if args.quick100 else args.split,
+        "stop_at_array": args.stop_at_array,
         "limit": args.limit,
         "questions": len(ids),
         "device": device,
@@ -284,36 +349,46 @@ def main():
     (output / "config.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
     counts = {category: Counter() for category in ("overall", *CATEGORIES)}
+    stops = Counter()
+    trailing = clean_eos = 0
     with torch.inference_mode(), (output / "predictions.jsonl").open("w", encoding="utf-8") as predictions:
         for start in range(0, len(ids), args.batch_size):
             batch = ids[start:start + args.batch_size]
             prompts = [render_prompt(questions[qid], system, user_format, args.tool_scheme) for qid in batch]
             inputs = tokenizer(prompts, padding=True, add_special_tokens=False, return_tensors="pt").to(device)
+            stopper = ArrayStop(tokenizer, inputs.input_ids.shape[1]) if args.stop_at_array else None
             generated = model.generate(
+                stopping_criteria=transformers.StoppingCriteriaList([stopper]) if stopper else None,
                 **inputs, max_new_tokens=args.max_new_tokens, do_sample=False,
                 temperature=None, top_p=None, top_k=None,
                 eos_token_id=eos, pad_token_id=tokenizer.pad_token_id,
             )
             continuations = generated[:, inputs.input_ids.shape[1]:].tolist()
-            for qid, prompt, token_ids in zip(batch, prompts, continuations):
-                stop = next((i for i, token in enumerate(token_ids) if token in eos_ids), len(token_ids))
-                raw = tokenizer.decode(token_ids[:stop], clean_up_tokenization_spaces=False)
-                calls = parse_calls(raw)
-                outcome = score(calls, references[qid])
+            for i, (qid, prompt, token_ids) in enumerate(zip(batch, prompts, continuations)):
+                decoded = decode_output(tokenizer, token_ids, eos, stopper.lengths.get(i) if stopper else None)
+                stops[decoded["stop_reason"]] += 1
+                trailing += decoded["has_trailing_text"] is True
+                clean_eos += decoded["stop_reason"] == "eos" and decoded["has_trailing_text"] is False
+                outcome = score(decoded["prediction"], references[qid])
                 category = qid.rsplit("_", 1)[0]
                 counts["overall"][outcome] += 1
                 counts[category][outcome] += 1
                 row = {
-                    "id": qid, "category": category, "input": prompt, "raw_output": raw,
-                    "stop_reason": "eos" if stop < len(token_ids) else "max_new_tokens",
-                    "prediction": calls, "ground_truth": answers[qid]["ground_truth"],
+                    "id": qid, "category": category, "input": prompt, **decoded,
+                    "ground_truth": answers[qid]["ground_truth"],
                     "correct": outcome == "correct", "outcome": outcome,
                 }
                 predictions.write(json.dumps(row, ensure_ascii=False) + "\n")
             predictions.flush()
             print(f"{min(start + len(batch), len(ids))}/{len(ids)}", flush=True)
 
-    summary = json.dumps(summarize(counts), indent=2)
+    report = summarize(counts)
+    report["overall"]["generation"] = {
+        "stops": dict(stops), "with_trailing_text": trailing,
+        "clean_array_eos": clean_eos,
+        "natural_clean_rate": None if args.stop_at_array or not ids else clean_eos / len(ids),
+    }
+    summary = json.dumps(report, indent=2)
     (output / "summary.json").write_text(summary + "\n", encoding="utf-8")
     print(summary)
     print(f"Output: {output.resolve()}")

@@ -7,10 +7,10 @@ from pathlib import Path
 from time import perf_counter
 
 from config import MODEL, RESULTS_DIR, TRAIN_DIR
-from stage1_eval import parse_calls, render_chatml
+from stage1_eval import parse_prefix, render_chatml, training_eos
+from stage3_data import convert_tool, is_nested, make_row, unpack
 
 
-END = "<|im_end|>"
 IGNORE = -100
 
 
@@ -18,26 +18,40 @@ def save_json(path, value):
     path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 
-def read_examples(path, tokenizer, max_length, limit):
+def read_examples(path, tokenizer, max_length, limit, *, end_id, schema=None):
+    """Detect training format. Only adapt flat validation tools to a nested training format."""
+    observed = None
     features = []
     inspection = None
-    end_id = tokenizer.get_added_vocab()[END]
     with path.open(encoding="utf-8") as source:
         for line_number, line in enumerate(source, start=1):
             if limit is not None and len(features) >= limit:
                 break
-            messages = json.loads(line)["messages"]
+            row = json.loads(line)
+            messages = row["messages"]
             location = f"{path}:{line_number}"
             if [message["role"] for message in messages] != ["system", "user", "assistant"]:
                 raise ValueError(f"Unexpected message roles at {location}")
             system, user, answer = [message["content"] for message in messages]
-            if parse_calls(answer) is None:
+            _, tools, query, _ = unpack(row)
+            formats = {"nested" if is_nested(tool) else "flat" for tool in tools}
+            if len(formats) != 1 or (observed and observed not in formats):
+                raise ValueError(f"Mixed or missing tool formats at {location}")
+            observed = formats.pop()
+            if schema and schema != observed:
+                if schema != "nested":
+                    raise ValueError(f"Expected flat validation tools at {location}")
+                converted = [convert_tool(tool) for tool in tools]
+                user = make_row(system, converted, query, answer)["messages"][1]["content"]
+            calls, tail = parse_prefix(answer)
+            if calls is None or tail.strip():
                 raise ValueError(f"Invalid assistant target at {location}")
 
             prompt = render_chatml(system, user)
             prompt_ids = tokenizer.encode(prompt, add_special_tokens=False)
-            input_ids = tokenizer.encode(prompt + answer + END, add_special_tokens=False)
-            if input_ids[:len(prompt_ids)] != prompt_ids or input_ids[-1] != end_id:
+            answer_ids = tokenizer.encode(answer, add_special_tokens=False)
+            input_ids = prompt_ids + answer_ids + [end_id]
+            if end_id in answer_ids or tokenizer.decode(answer_ids, clean_up_tokenization_spaces=False) != answer:
                 raise ValueError(f"Unexpected token boundary at {location}")
             if len(input_ids) > max_length:
                 raise ValueError(
@@ -48,6 +62,7 @@ def read_examples(path, tokenizer, max_length, limit):
             if inspection is None:
                 inspection = {
                     "source": location,
+                    "source_schema": observed, "schema": schema or observed,
                     "prompt": tokenizer.decode(prompt_ids, clean_up_tokenization_spaces=False),
                     "supervised_text": tokenizer.decode(
                         input_ids[len(prompt_ids):], clean_up_tokenization_spaces=False
@@ -97,14 +112,29 @@ def main():
 
     import torch
     import transformers
-    from transformers import AutoTokenizer
+    from transformers import AutoConfig, AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(args.model, local_files_only=True)
-    train, train_example = read_examples(args.train_file, tokenizer, args.max_length, args.train_limit)
+    end_id = training_eos(AutoConfig.from_pretrained(args.model, local_files_only=True))
+    # Trainer aligns the model to the tokenizer. Keep both on the base model's EOS.
+    tokenizer.eos_token = tokenizer.convert_ids_to_tokens(end_id)
+    if tokenizer.eos_token_id != end_id:
+        raise ValueError("The base EOS is not available in the tokenizer")
+    train, train_example = read_examples(
+        args.train_file, tokenizer, args.max_length, args.train_limit, end_id=end_id
+    )
     validation, validation_example = read_examples(
-        args.validation_file, tokenizer, args.max_length, args.validation_limit
+        args.validation_file, tokenizer, args.max_length, args.validation_limit,
+        end_id=end_id, schema=train_example["schema"],
     )
     inspection = {"train": train_example, "validation": validation_example}
+    if args.resume_from_checkpoint:
+        previous = Path(args.resume_from_checkpoint).parent / "encoding_check.json"
+        if previous.exists():
+            saved = json.loads(previous.read_text(encoding="utf-8"))
+            for split, current in inspection.items():
+                if saved[split]["last_token_id"] != end_id or saved[split].get("schema") != current["schema"]:
+                    parser.error(f"Incompatible {split} EOS or tool format in {previous}")
     data_stats = {"train": dataset_stats(train), "validation": dataset_stats(validation)}
     if args.inspect_only:
         print(json.dumps({"data": data_stats, "examples": inspection}, ensure_ascii=False, indent=2))
@@ -165,6 +195,9 @@ def main():
         },
         "data": data_stats,
         "max_length": args.max_length,
+        "target_eos_id": end_id,
+        "schema": train_example["schema"],
+        "validation_source_schema": validation_example["source_schema"],
         "trainable_parameters": trainable,
         "total_parameters": total,
         "trainable_fraction": trainable / total,
@@ -184,7 +217,7 @@ def main():
         data_collator=DataCollatorForSeq2Seq(tokenizer, label_pad_token_id=IGNORE),
     )
     if args.generation_validation:
-        trainer.prepare_references(args.validation_file, args.validation_limit)
+        trainer.prepare_references(args.validation_file, validation)
     if use_cuda:
         torch.cuda.reset_peak_memory_stats()
     start = perf_counter()

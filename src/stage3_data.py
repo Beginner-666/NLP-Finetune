@@ -67,7 +67,7 @@ TYPES = {
     "str": "string", "int": "integer", "float": "float", "bool": "boolean",
     "list": "array", "tuple": "array", "set": "array", "dict": "dict",
     "string": "string", "integer": "integer", "boolean": "boolean",
-    "array": "array", "number": "number", "object": "dict",
+    "array": "array", "number": "number", "object": "dict", "callable": "string",  # Course targets serialize expressions as text.
 }
 CHECKS = {
     "integer": lambda value: type(value) is int,
@@ -85,9 +85,11 @@ def compact(value):
 
 
 def convert_type(raw):
-    text = raw.lower().split(", optional")[0].strip()
+    text = re.split(r",\s*(?:optional|required|mandatory|default)\b", raw.lower(), maxsplit=1)[0].strip()
     outer, _, inner = text.partition("[")
-    result = {"type": TYPES.get(outer, text)}
+    if outer not in TYPES:
+        raise ValueError(f"Unsupported parameter type: {raw!r}")
+    result = {"type": TYPES[outer]}
     if result["type"] == "array" and inner:
         item = inner.removesuffix("]")
         if item == "union[int, float]":
@@ -99,16 +101,57 @@ def convert_type(raw):
     return result
 
 
+def is_nested(tool):
+    params = tool["parameters"]
+    return isinstance(params.get("properties"), dict) and isinstance(params.get("type"), str)
+
+
+def infer_required(spec):
+    """Infer unconditional presence from the definition alone, never a call label."""
+    if isinstance(spec.get("required"), bool):
+        return spec["required"]
+    if isinstance(spec.get("optional"), bool):
+        return not spec["optional"]
+
+    # The type annotation is more specific than incidental words in prose.
+    annotation = spec["type"].casefold()
+    if re.search(r",\s*(?:required|mandatory)\b", annotation):
+        return True
+    if re.search(r",\s*(?:optional|default)\b", annotation):
+        return False
+
+    text = " ".join(spec.get("description", "").casefold().split())
+    if re.search(r"\b(?:not optional|cannot be omitted|must be (?:provided|specified))\b"
+                 r"|(?:^|[.(] *)(?:required|mandatory)(?:[.):]|$)", text):
+        return True
+    if re.search(r"\b(?:optional|not required|may be omitted|can be omitted)\b", text):
+        return False
+    if re.search(r"\b(?:no default|without a default|default is not provided)\b", text):
+        return True
+    if re.search(r"\bby default\b|\(default\)|\bdefaults? (?:to|is|of)\b"
+                 r"|\bdefault(?: value)?\s*[:=]|\bdefault (?:[a-z]+ ){1,3}is\b"
+                 r"|\bif (?:omitted|not (?:provided|specified|supplied|set))\b[^.]*\bdefault\b",
+                 text):
+        return False
+    # xLAM also puts examples in 'default'. A bare value is not evidence of optionality.
+    return True
+
+
 def convert_tool(tool):
+    if is_nested(tool):
+        # Never infer required fields over an explicitly supplied schema.
+        return tool
     properties = {}
     required = []
     for key, spec in tool["parameters"].items():
         raw = spec["type"]
-        properties[key] = {**spec, **convert_type(raw)}
-        if "default" not in spec and "optional" not in raw.lower() and not re.search(
-            r"\boptional\b", spec.get("description", ""), re.I
-        ):
+        prop = {**spec, **convert_type(raw)}
+        mandatory = infer_required(spec)
+        if mandatory:
             required.append(key)
+        if "default" in prop and (mandatory or not valid_value(prop["default"], prop)):
+            del prop["default"]
+        properties[key] = prop
     return {**tool, "parameters": {"type": "dict", "properties": properties, "required": required}}
 
 
@@ -183,11 +226,12 @@ def build(output, seed):
     validation = read_rows("validation")
     excluded = {query.strip().casefold() for _, _, query, _ in initial + validation}
     baseline = []
-    conflicts = 0
+    conflicts = []
     for line, (system, tools, query, target) in enumerate(initial, 1):
         converted = [convert_tool(tool) for tool in tools]
         calls = json.loads(target)
-        conflicts += not valid_calls(converted, calls)
+        if not valid_calls(converted, calls):
+            conflicts.append(line)
         origin = {"source": "initial_train", "line": line, "category": category(converted, calls)}
         baseline.append((make_row(system, converted, query, target), origin))
 
@@ -293,7 +337,8 @@ def build(output, seed):
     rng.shuffle(augmented)
     rng.shuffle(enhanced)
     stats = {
-        "seed": seed, "B_original_rows_failing_D_checks": conflicts,
+        "seed": seed, "B_original_rows_failing_D_checks": len(conflicts),
+        "initial_conflict_lines": conflicts,
         "B": emit(output / "B.jsonl", baseline),
         "C": emit(output / "C.jsonl", augmented),
         "D": emit(output / "D.jsonl", enhanced),

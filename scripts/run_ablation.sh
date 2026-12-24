@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Retrain C/D from scratch with the self-built validation set and generation-based selection.
+# Retrain C/D/F from scratch with the self-built validation set and generation-based selection.
 set -euo pipefail
 cd -- "$(dirname -- "$0")/.."
 export CUDA_VISIBLE_DEVICES="${CUDA_VISIBLE_DEVICES:-0}"
@@ -14,8 +14,8 @@ if (( $# == 0 )); then
 fi
 for variant in "$@"; do
     case "$variant" in
-        C|D) ;;
-        *) echo "Usage: bash scripts/run_ablation.sh [C] [D]" >&2; exit 2 ;;
+        C|D|F) ;;
+        *) echo "Usage: bash scripts/run_ablation.sh [C] [D] [F]" >&2; exit 2 ;;
     esac
 done
 config_vars=$("$PYTHON" - <<'PY'

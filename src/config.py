@@ -36,9 +36,5 @@ COURSE_DATA = _resolve(PATH_CONFIG["course_data"])
 COURSE_ZIP = _resolve(PATH_CONFIG["course_zip"])
 STAGE3_DATA = _resolve(PATH_CONFIG["stage3_data"])
 RESULTS_DIR = _resolve(PATH_CONFIG["results"])
-RECHECK_F_RUN = _resolve(
-    PATH_CONFIG.get("recheck_f_run")
-    or Path(PATH_CONFIG["results"]) / "stage3-F-20261218-223641"
-)
 TRAIN_DIR = COURSE_DATA / "train"
 BENCHMARK = COURSE_DATA / "benchmark"

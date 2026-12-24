@@ -9,3 +9,14 @@ __pycache__/
 /data/
 /model/
 /raw_data/
+
+# Training artifacts and local weights
+checkpoint-*/
+adapter/
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.bin
+*.gguf
+*.onnx

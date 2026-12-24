@@ -44,15 +44,13 @@ for variant in "$@"; do
     if [[ "$variant" == E && ! -f "$CFG_STAGE3_DATA/E.jsonl" ]]; then
         "$PYTHON" src/stage3_e.py
     fi
-    extra=()
     if [[ "$variant" == F ]]; then
         if [[ ! -f "$CFG_STAGE3_DATA/F.jsonl" || ! -f "$CFG_STAGE3_DATA/F_validation.jsonl" ]]; then
             "$PYTHON" src/stage3_f.py
         fi
-        extra=(--validation-file "$CFG_STAGE3_DATA/F_validation.jsonl" --generation-validation)
     fi
     run_dir="$CFG_RESULTS_DIR/stage3-$variant-$(date +%Y%m%d-%H%M%S)"
     echo "Starting $variant in $run_dir"
-    "$PYTHON" src/stage2_train.py --train-file "$CFG_STAGE3_DATA/$variant.jsonl" --output "$run_dir" "${extra[@]}"
+    "$PYTHON" src/stage2_train.py --train-file "$CFG_STAGE3_DATA/$variant.jsonl" --output "$run_dir"
     "$PYTHON" src/stage1_eval.py --adapter "$run_dir/adapter" --output "$run_dir/dev"
 done

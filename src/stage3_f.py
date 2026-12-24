@@ -98,38 +98,8 @@ def build():
                     paired -= 1
 
     negatives(validation, 30, 70, 0)
-    negatives(train, 400, 1400, 1000)
-
-    # Remove a required numeric value that appears exactly once in the request.
-    missing = 200
-    for index, tools, query, calls in pool:
-        if key(query) in used or len(calls) != 1:
-            continue
-        call = calls[0]
-        spec = next(t for t in tools if t["name"] == call["name"])
-        required = spec["parameters"]["required"]
-        if call["name"] not in {
-            "calculate_calorie_intake", "assess_diabetes_risk", "future_investment_value",
-            "predict_forest_area", "potential_energy", "final_velocity", "investment_profit",
-            "density", "displacement", "project_investment_growth", "permutation_count",
-            "convert_cooking_measurements", "binomial_probability", "is_power",
-        } or len(required) < 2:
-            continue
-        for field in required:
-            value = call["arguments"][field]
-            if type(value) is not int or value < 10:
-                continue
-            pattern = rf"(?<![\w.,:/-]){value}(?!\w|[.,:/-]\d)"
-            changed, hits = re.subn(pattern, rng.choice(["[unknown]", "[not supplied]", "___"]), query)
-            if hits == 1 and key(changed) not in used:
-                add(train, index, [spec], changed, [], "negative", difficulty="missing", field=field)
-                used.add(key(query))
-                missing -= 1
-                break
-        if not missing:
-            break
-    if missing:
-        raise ValueError("Insufficient missing-argument examples")
+    # Keep the negative budget, using unchanged requests with the relevant tool removed.
+    negatives(train, 400, 1600, 1000)
 
     for low, high, size in [(4, 6, 600), (3, 3, 900)]:
         for record in select(size, lambda t, c: low <= len(c) <= high):
